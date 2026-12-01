@@ -5,6 +5,7 @@ from .views import (
     LessonListApiView,
     LessonDetailApiView,
     index, SubscriptionAPIView,
+    PaymentCreateAPIView, PaymentStatusAPIView
 )
 
 router = DefaultRouter()
@@ -15,4 +16,6 @@ urlpatterns = [
                   path('lessons/', LessonListApiView.as_view(), name='lesson-list'),
                   path('lessons/<int:pk>/', LessonDetailApiView.as_view(), name='lesson-detail'),
                   path('subscriptions/', SubscriptionAPIView.as_view(), name='subscription'),
+                  path('payments/create/', PaymentCreateAPIView.as_view(), name='payment-create'),
+                  path('payments/<int:pk>/status/', PaymentStatusAPIView.as_view(), name='payment-status'),
               ] + router.urls

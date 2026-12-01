@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from users.models import Payment
 
 from lms.models import Course, Lesson
 from lms.validators import validate_video_url, validate_text_links
@@ -42,4 +43,11 @@ class CourseDetailSerializer(CourseSerializer):
     lessons = LessonSerializer(many=True, read_only=True)
 
 
-
+class PaymentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Payment
+        fields = (
+            'id', 'user', 'paid_course', 'amount', 'payment_method',
+            'payment_link', 'status',
+        )
+        read_only_fields = ('payment_link', 'status', 'user')

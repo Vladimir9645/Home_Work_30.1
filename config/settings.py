@@ -1,7 +1,6 @@
 from pathlib import Path
 import os
 
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = 'django-insecure-@pb1_v50_lljt@nt0^+o+9v8&a874vkh)1ir!$@+=+3w45mo#h'
@@ -22,6 +21,7 @@ INSTALLED_APPS = [
     'django_filters',
     'users',
     'lms',
+    'drf_yasg',
 ]
 
 MIDDLEWARE = [
@@ -111,6 +111,7 @@ SIMPLE_JWT = {
 }
 
 from dotenv import load_dotenv
+
 load_dotenv(BASE_DIR / '.env')
 
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'change-me-in-development')
+STRIPE_API_KEY = os.getenv('STRIPE_API_KEY')

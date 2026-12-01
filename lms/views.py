@@ -5,10 +5,20 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+import drf_yasg.openapi as openapi
+from drf_yasg.utils import swagger_auto_schema
+
+from users.models import Payment
 from users.permissions import IsModer, IsOwner
 from lms.paginators import LmsPagination
+from lms.services.stripe_service import (
+    create_stripe_product,
+    create_stripe_price,
+    create_stripe_session,
+    retrieve_session,
+)
 from .models import Course, Lesson, Subscription
-from .serializers import CourseSerializer, CourseDetailSerializer, LessonSerializer
+from .serializers import CourseSerializer, CourseDetailSerializer, LessonSerializer, PaymentSerializer
 
 
 def index(request):
@@ -17,6 +27,8 @@ def index(request):
         <p>Доступные эндпоинты:</p>
         <ul>
             <li><a href="/admin/">Админка Django</a></li>
+            <li><a href="/swagger/">Документация Swagger</a></li>
+            <li><a href="/redoc/">Документация Redoc</a></li>
             <li><a href="/api/courses/">Курсы (DRF)</a></li>
             <li><a href="/api/lessons/">Уроки (DRF)</a></li>
         </ul>
@@ -24,7 +36,12 @@ def index(request):
 
 
 class CourseViewSet(viewsets.ModelViewSet):
-    """CRUD курсов с разграничением прав."""
+    """CRUD курсов с разграничением прав.
+
+    Список и деталь доступны только владельцу курса и модераторам.
+    Создание — любому авторизованному пользователю, кроме модератора.
+    Удаление — только владельцу, редактирование — владельцу или модератору.
+    """
     serializer_class = CourseSerializer
     pagination_class = LmsPagination
 
@@ -93,9 +110,41 @@ class LessonDetailApiView(generics.RetrieveUpdateDestroyAPIView):
         return [IsAuthenticated()]
 
 
+SUBSCRIPTION_BODY = openapi.Schema(
+    type=openapi.TYPE_OBJECT,
+    required=['course_id'],
+    properties={
+        'course_id': openapi.Schema(
+            type=openapi.TYPE_INTEGER, description='ID курса для подписки',
+        ),
+    },
+)
+
+
 class SubscriptionAPIView(APIView):
+    """Подписка/отписка на обновления курса.
+
+    Один и тот же POST-запрос переключает подписку: если пользователь
+    ещё не подписан — подписка создаётся, если уже подписан — удаляется.
+    """
     permission_classes = [IsAuthenticated]
 
+    @swagger_auto_schema(
+        operation_summary='Управление подпиской на курс',
+        operation_description='Повторный запрос снимает подписку (toggle).',
+        request_body=SUBSCRIPTION_BODY,
+        responses={
+            200: openapi.Response(
+                'Результат переключения подписки',
+                openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={'message': openapi.Schema(type=openapi.TYPE_STRING)},
+                ),
+            ),
+            401: 'Не авторизован',
+            404: 'Курс не найден',
+        },
+    )
     def post(self, *args, **kwargs):
         user = self.request.user
         course_id = self.request.data.get('course_id')
@@ -109,3 +158,100 @@ class SubscriptionAPIView(APIView):
             Subscription.objects.create(user=user, course=course_item)
             message = 'подписка добавлена'
         return Response({'message': message})
+
+
+PAYMENT_BODY = openapi.Schema(
+    type=openapi.TYPE_OBJECT,
+    required=['paid_course', 'amount', 'payment_method'],
+    properties={
+        'paid_course': openapi.Schema(type=openapi.TYPE_INTEGER, description='ID оплачиваемого курса'),
+        'amount': openapi.Schema(type=openapi.TYPE_STRING, description='Сумма платежа, например "1500.00"'),
+        'payment_method': openapi.Schema(
+            type=openapi.TYPE_STRING,
+            enum=['cash', 'transfer'],
+            description='Способ оплаты. Для "transfer" создаётся сессия Stripe и ссылка на оплату',
+        ),
+    },
+)
+
+
+class PaymentCreateAPIView(generics.CreateAPIView):
+    """Создание платежа.
+
+    Для онлайн-оплаты (transfer): создаёт продукт и цену в Stripe,
+    затем сессию оплаты и сохраняет ссылку на оплату в платеже.
+    В ответе возвращается платеж с полем payment_link.
+    """
+    queryset = Payment.objects.all()
+    serializer_class = PaymentSerializer
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_summary='Создание платежа',
+        operation_description=(
+            'Создаёт запись платежа. Для payment_method="transfer" также '
+            'создаёт продукт, цену и сессию в Stripe и сохраняет ссылку на оплату.'
+        ),
+        request_body=PAYMENT_BODY,
+        responses={
+            201: 'Платёж создан, поле payment_link содержит ссылку на оплату',
+            400: 'Ошибка валидации',
+            401: 'Не авторизован',
+        },
+    )
+    def post(self, request, *args, **kwargs):
+        return super().post(request, *args, **kwargs)
+
+    def perform_create(self, serializer):
+        payment = serializer.save(
+            user=self.request.user,
+            status='pending',
+        )
+        course = payment.paid_course
+
+        product_id = create_stripe_product(course)
+        price_id = create_stripe_price(product_id, payment.amount)
+        session = create_stripe_session(price_id)
+
+        payment.stripe_product_id = product_id
+        payment.stripe_price_id = price_id
+        payment.stripe_session_id = session['session_id']
+        payment.payment_link = session['url']
+        payment.save()
+
+
+class PaymentStatusAPIView(APIView):
+    """Проверка статуса платежа по данным Stripe.
+
+    Обращается к Session Retrieve по id сессии, сохраняет
+    актуальный статус в модели платежа и возвращает его пользователю.
+    """
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        operation_summary='Статус платежа',
+        operation_description='Возвращает актуальный статус платежа из Stripe по id сессии.',
+        responses={
+            200: openapi.Response(
+                'Актуальный статус платежа',
+                openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        'payment_id': openapi.Schema(type=openapi.TYPE_INTEGER),
+                        'status': openapi.Schema(type=openapi.TYPE_STRING),
+                    },
+                ),
+            ),
+            400: 'Платёж не связан со Stripe',
+            401: 'Не авторизован',
+            404: 'Платёж не найден',
+        },
+    )
+    def get(self, request, pk):
+        payment = get_object_or_404(Payment, pk=pk, user=request.user)
+        if not payment.stripe_session_id:
+            return Response({'error': 'Платёж не связан со Stripe'}, status=400)
+        data = retrieve_session(payment.stripe_session_id)
+        payment.status = data['payment_status']
+        payment.save()
+        return Response({'payment_id': payment.pk, 'status': payment.status})
