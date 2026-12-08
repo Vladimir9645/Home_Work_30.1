@@ -19,7 +19,9 @@ from lms.services.stripe_service import (
 )
 from .models import Course, Lesson, Subscription
 from .serializers import CourseSerializer, CourseDetailSerializer, LessonSerializer, PaymentSerializer
-
+from datetime import timedelta
+from django.utils import timezone
+from lms.tasks import send_course_update_email
 
 def index(request):
     return HttpResponse("""
@@ -70,6 +72,16 @@ class CourseViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
+
+    def perform_update(self, serializer):
+        course = serializer.save()
+        now = timezone.now()
+
+        last_notified = course.update_notified_at
+        if last_notified is None or now - last_notified > timedelta(hours=4):
+            send_course_update_email.delay(course.pk)
+            course.update_notified_at = now
+            course.save(update_fields=['update_notified_at'])
 
 
 class LessonListApiView(generics.ListCreateAPIView):

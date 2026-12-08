@@ -14,6 +14,10 @@ class Course(models.Model):
         verbose_name='Владелец',
         related_name='courses',
     )
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='Время обновления')
+    update_notified_at = models.DateTimeField(
+        null=True, blank=True, verbose_name='Время последнего уведомления подписчиков'
+    )
 
     def __str__(self):
         return self.title
