@@ -137,3 +137,11 @@ DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
 TIME_ZONE = 'Europe/Moscow'
 USE_TZ = True
 
+from celery.schedules import crontab
+
+CELERY_BEAT_SCHEDULE = {
+    'block-inactive-users-daily': {
+        'task': 'users.tasks.block_inactive_users',
+        'schedule': crontab(minute=0, hour=8),
+    },
+}
